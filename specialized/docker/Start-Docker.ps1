@@ -20,7 +20,7 @@
     执行 docker start。只处理 RestartPolicy=always 且 State.Error 非空的容器；
     用户手动停止的容器 State.Error 为空，不会被误启动。
 .PARAMETER TimeoutSeconds
-    等待 Docker 引擎就绪的最长秒数，默认 300。
+    等待 Docker 引擎就绪的最长秒数，默认 600。
 .PARAMETER RetryCount
     每个容器的最大启动尝试次数，默认 3。
 .PARAMETER RetryIntervalSeconds
@@ -32,7 +32,7 @@
 #>
 [CmdletBinding()]
 param(
-    [int]$TimeoutSeconds = 300,
+    [int]$TimeoutSeconds = 600,
     [int]$RetryCount = 3,
     [int]$RetryIntervalSeconds = 15,
     [string]$DockerDesktopExe = 'C:\Program Files\Docker\Docker\Docker Desktop.exe'
