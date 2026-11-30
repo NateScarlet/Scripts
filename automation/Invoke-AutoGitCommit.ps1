@@ -19,6 +19,70 @@
         }
     }
 
+    # #region 拉取相关辅助函数
+    function Get-NativeExitCode {
+        # 预检需要在不抛错的前提下读取原生命令的退出码
+        $PSNativeCommandUseErrorActionPreference = $false
+        $command = $args[0]
+        $arguments = $args[1..($args.Length - 1)]
+        & $command @arguments 2>$null | Out-Null
+        return $LASTEXITCODE
+    }
+
+    function Get-GitCommit {
+        param(
+            [string] $Revision
+        )
+        # 解析指定修订的提交哈希；空仓库、无上游引用等情况下返回 $null
+        $PSNativeCommandUseErrorActionPreference = $false
+        $commit = git rev-parse --verify --quiet $Revision 2>$null
+        if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($commit)) { return $null }
+        return $commit.Trim()
+    }
+
+    function Restore-RepoAfterFailedPull {
+        param(
+            [string] $LocalCommit
+        )
+        # 清理拉取失败后残留的进行中 git 操作，返回清理错误信息（为空表示无需清理或清理成功）
+        $PSNativeCommandUseErrorActionPreference = $false
+        $cleanupErrors = [System.Collections.Generic.List[string]]::new()
+
+        # #region 中止进行中的合并或变基
+        # git-path 能解析 worktree / 子模块实际使用的 git 目录
+        $mergeHeadPath = git rev-parse --git-path MERGE_HEAD
+        if (Test-Path $mergeHeadPath) {
+            Write-Host "检测到进行中的合并，正在中止..." -ForegroundColor Yellow
+            try { Invoke-NativeCommand git merge --abort }
+            catch { $cleanupErrors.Add("中止合并失败: $($_.Exception.Message)") }
+        }
+
+        $rebaseMergePath = git rev-parse --git-path rebase-merge
+        $rebaseApplyPath = git rev-parse --git-path rebase-apply
+        if ((Test-Path $rebaseMergePath) -or (Test-Path $rebaseApplyPath)) {
+            Write-Host "检测到进行中的变基，正在中止..." -ForegroundColor Yellow
+            try { Invoke-NativeCommand git rebase --abort }
+            catch { $cleanupErrors.Add("中止变基失败: $($_.Exception.Message)") }
+        }
+        # #endregion
+
+        # #region 校验并强制回到拉取前的本地提交
+        $currentCommit = git rev-parse HEAD 2>$null
+        if ($LASTEXITCODE -ne 0) { $currentCommit = $null }
+        $unmerged = git diff --name-only --diff-filter=U 2>$null
+        $headMismatch = [string]::IsNullOrWhiteSpace($currentCommit) -or $currentCommit.Trim() -ne $LocalCommit
+        $hasUnmerged = -not [string]::IsNullOrWhiteSpace($unmerged)
+        if ($LocalCommit -and ($headMismatch -or $hasUnmerged)) {
+            Write-Host "正在将工作区重置回本地提交 $LocalCommit ..." -ForegroundColor Yellow
+            try { Invoke-NativeCommand git reset --hard $LocalCommit }
+            catch { $cleanupErrors.Add("重置到本地提交失败: $($_.Exception.Message)") }
+        }
+        # #endregion
+
+        return ($cleanupErrors -join '; ')
+    }
+    # #endregion
+
     # 获取脚本所在目录
     $scriptDir = $PSScriptRoot
     if (-not $scriptDir) { $scriptDir = Get-Location }
@@ -191,13 +255,41 @@
 
             # 执行拉取操作（如果启用）
             if ($result.PullEnabled) {
+                # 记录拉取前的本地提交，失败清理时以它为目标
+                $localCommit = Get-GitCommit -Revision 'HEAD'
                 try {
                     Write-Host "正在拉取最新变更..."
+
+                    # #region 冲突预检：在对象层预演合并，不触碰工作区、索引与 HEAD
+                    # 先更新远端引用，再用 merge-tree 判断合并是否会冲突（冲突时退出码为 1）
+                    Invoke-NativeCommand git fetch --quiet
+                    $upstreamCommit = Get-GitCommit -Revision '@{upstream}'
+                    if ($upstreamCommit) {
+                        $mergeTreeExitCode = Get-NativeExitCode git merge-tree --write-tree --quiet HEAD $upstreamCommit
+                        if ($mergeTreeExitCode -eq 1) {
+                            throw "拉取预检发现与远端提交冲突，已跳过合并；本地提交与工作区保持不变"
+                        }
+                        if ($mergeTreeExitCode -gt 1) {
+                            throw "合并预检失败 (退出码 $mergeTreeExitCode)，已跳过拉取；本地提交与工作区保持不变"
+                        }
+                    }
+                    else {
+                        Write-Host "当前分支没有上游引用，跳过合并预检" -ForegroundColor Yellow
+                    }
+                    # #endregion
+
                     # --no-edit: 合并时直接使用自动生成的提交信息，不打开编辑器等待用户输入
                     Invoke-NativeCommand git pull --autostash --quiet --no-edit
                 }
                 catch {
-                    throw "拉取失败: $_"
+                    $pullError = $_
+                    # 兜底：预检漏检导致合并/变基失败时，清理残留状态并回到拉取前的本地提交
+                    $cleanupError = Restore-RepoAfterFailedPull -LocalCommit $localCommit
+                    $message = "拉取失败: $pullError"
+                    if (-not [string]::IsNullOrWhiteSpace($cleanupError)) {
+                        $message += "`n清理残留 git 状态失败: $cleanupError"
+                    }
+                    throw $message
                 }
             }
             else {
