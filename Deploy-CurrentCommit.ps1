@@ -8,6 +8,7 @@ $ErrorActionPreference = "Stop"
 $targetDir = Join-Path $env:LOCALAPPDATA "Scripts"
 
 . "$PSScriptRoot\lib\Update-GitWorktreeEol.ps1"
+. "$PSScriptRoot\lib\Get-VarlockEnvKey.ps1"
 
 # 检查未提交文件
 $uncommitted = git status --porcelain | Where-Object { $_ -notmatch "^.. Deploy-CurrentCommit\.ps1$" } # 忽略自身方便测试
@@ -57,14 +58,40 @@ if ($rewritten.Count -gt 0) {
     Write-Host "📄 已按 .gitattributes 重写 $($rewritten.Count) 个 .cmd/.bat 的行尾"
 }
 
-# .env.local 不被 git 跟踪，工作树里不会出现，部署时从当前仓库复制过去
+# .env.local 不被 git 跟踪，工作树里不会出现；
+# 用 varlock freeze 生成以当前用户密钥加密的环境文件，随部署写入工作树。
+# 密钥本身以 DPAPI 保护，存放在工作树的 profiles 目录下。
 $envLocalPath = Join-Path $PSScriptRoot ".env.local"
 if (Test-Path -LiteralPath $envLocalPath -PathType Leaf) {
-    Copy-Item -LiteralPath $envLocalPath -Destination (Join-Path $targetDir ".env.local") -Force
-    Write-Host "🔐 已复制 .env.local 到工作树"
+    $envKeyPath = Join-Path $targetDir 'profiles\.varlock-env-key'
+    if (-not (Test-Path -LiteralPath $envKeyPath -PathType Leaf)) {
+        $generatedKey = (varlock generate-key --plain).Trim()
+        if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($generatedKey)) {
+            Write-Host "❌ 生成 varlock 环境密钥失败" -ForegroundColor Red
+            exit 1
+        }
+        Set-VarlockEnvKey -KeyPath $envKeyPath -Key $generatedKey
+        Write-Host "🔑 已生成当前用户的 varlock 环境密钥"
+    }
+
+    $previousEnvKey = $env:_VARLOCK_ENV_KEY
+    $env:_VARLOCK_ENV_KEY = Get-VarlockEnvKey -KeyPath $envKeyPath
+    try {
+        varlock freeze -p $PSScriptRoot -o (Join-Path $targetDir '.varlock-frozen-env')
+        $freezeExitCode = $LASTEXITCODE
+    }
+    finally {
+        $env:_VARLOCK_ENV_KEY = $previousEnvKey
+    }
+
+    if ($freezeExitCode -ne 0) {
+        Write-Host "❌ 生成加密环境文件失败" -ForegroundColor Red
+        exit 1
+    }
+    Write-Host "🔐 已生成当前用户的加密环境文件"
 }
 else {
-    Write-Host "⏩ 未找到 .env.local，跳过复制"
+    Write-Host "⏩ 未找到 .env.local，跳过环境文件生成"
 }
 #endregion
 

@@ -142,10 +142,21 @@ function Remove-Empty-Dir {
 
 
 . "$ScriptLib/New-GitWorkspace.ps1"
+. "$ScriptLib/Get-VarlockEnvKey.ps1"
 
-# 通过 varlock 加载 $ScriptsRoot 下的 .env.local 后发送时间日志
+# 当前用户的 varlock 环境密钥常驻会话，供 Send-TimeLog 及其他应用使用
+$varlockEnvKeyPath = Join-Path $PSScriptRoot '.varlock-env-key'
+if (Test-Path -LiteralPath $varlockEnvKeyPath -PathType Leaf) {
+    $env:_VARLOCK_ENV_KEY = Get-VarlockEnvKey -KeyPath $varlockEnvKeyPath
+}
+else {
+    Write-Host "[提示] 未找到 varlock 环境密钥，Send-TimeLog 不可用: $varlockEnvKeyPath" -ForegroundColor DarkGray
+}
+
+# 用已加载的密钥解密部署时冻结的环境，再发送时间日志
 function Send-TimeLog {
-    varlock run -p $ScriptsRoot '--' pwsh -NoProfile -File "$ScriptLib/Send-TimeLog.ps1" @args
+    $frozenEnvPath = Join-Path $ScriptsRoot '.varlock-frozen-env'
+    varlock run --frozen $frozenEnvPath '--' pwsh -NoProfile -File "$ScriptLib/Send-TimeLog.ps1" @args
     if ($LASTEXITCODE -ne 0) {
         throw "Command failed with exit code $LASTEXITCODE"
     }
