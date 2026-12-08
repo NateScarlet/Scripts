@@ -56,6 +56,16 @@ $rewritten = @(Update-GitWorktreeEol -WorktreePath $targetDir -Pathspec '*.cmd',
 if ($rewritten.Count -gt 0) {
     Write-Host "📄 已按 .gitattributes 重写 $($rewritten.Count) 个 .cmd/.bat 的行尾"
 }
+
+# .env.local 不被 git 跟踪，工作树里不会出现，部署时从当前仓库复制过去
+$envLocalPath = Join-Path $PSScriptRoot ".env.local"
+if (Test-Path -LiteralPath $envLocalPath -PathType Leaf) {
+    Copy-Item -LiteralPath $envLocalPath -Destination (Join-Path $targetDir ".env.local") -Force
+    Write-Host "🔐 已复制 .env.local 到工作树"
+}
+else {
+    Write-Host "⏩ 未找到 .env.local，跳过复制"
+}
 #endregion
 
 #region 配置 PowerShell Profile

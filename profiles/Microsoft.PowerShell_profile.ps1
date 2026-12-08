@@ -143,6 +143,14 @@ function Remove-Empty-Dir {
 
 . "$ScriptLib/New-GitWorkspace.ps1"
 
+# 通过 varlock 加载 $ScriptsRoot 下的 .env.local 后发送时间日志
+function Send-TimeLog {
+    varlock run -p $ScriptsRoot '--' pwsh -NoProfile -File "$ScriptLib/Send-TimeLog.ps1" @args
+    if ($LASTEXITCODE -ne 0) {
+        throw "Command failed with exit code $LASTEXITCODE"
+    }
+}
+
 $env:PATH = "$PSScriptRoot/bin;$env:PATH"
 
 function dsh () {
