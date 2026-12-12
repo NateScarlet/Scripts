@@ -89,3 +89,231 @@ Describe 'Send-TimeLog' {
             Should -Throw '*服务端错误*'
     }
 }
+
+Describe '标签历史' {
+    BeforeEach {
+        # 每个测试用独立目录，避免 TestDrive 在同一 Describe 内跨测试保留文件
+        $script:historyPath = Join-Path $TestDrive ([guid]::NewGuid().ToString('N')) |
+            Join-Path -ChildPath 'io.github.natescarlet.scripts/Send-TimeLog-tags.json'
+    }
+
+    It '历史文件不存在时视为空历史' {
+        Get-TimeLogTagHistory -HistoryPath $script:historyPath | Should -BeNullOrEmpty
+    }
+
+    It '保存在 AppData 的应用目录下' {
+        $appData = [Environment]::GetFolderPath([Environment+SpecialFolder]::ApplicationData)
+
+        Split-Path -Parent (Get-TimeLogTagHistoryPath) |
+            Should -Be (Join-Path $appData 'io.github.natescarlet.scripts')
+    }
+
+    It '保存后按最近使用顺序读回' {
+        Update-TimeLogTagHistory -HistoryPath $script:historyPath -Tags 'dev'
+        Update-TimeLogTagHistory -HistoryPath $script:historyPath -Tags 'cli'
+
+        (Get-TimeLogTagHistory -HistoryPath $script:historyPath) -join ',' | Should -Be 'cli,dev'
+    }
+
+    It '重复使用的标签移动到最前而不是重复记录' {
+        Update-TimeLogTagHistory -HistoryPath $script:historyPath -Tags 'dev'
+        Update-TimeLogTagHistory -HistoryPath $script:historyPath -Tags 'cli'
+        Update-TimeLogTagHistory -HistoryPath $script:historyPath -Tags 'dev'
+
+        (Get-TimeLogTagHistory -HistoryPath $script:historyPath) -join ',' | Should -Be 'dev,cli'
+    }
+
+    It '标签去重区分大小写' {
+        Update-TimeLogTagHistory -HistoryPath $script:historyPath -Tags 'dev'
+        Update-TimeLogTagHistory -HistoryPath $script:historyPath -Tags 'Dev'
+
+        (Get-TimeLogTagHistory -HistoryPath $script:historyPath) -join ',' | Should -Be 'Dev,dev'
+    }
+
+    It '历史目录不存在时自动创建' {
+        Update-TimeLogTagHistory -HistoryPath $script:historyPath -Tags 'dev'
+
+        Test-Path -LiteralPath $script:historyPath | Should -BeTrue
+    }
+
+    It '历史文件损坏时抛错且不覆盖原文件' {
+        $null = New-Item -ItemType Directory -Path (Split-Path -Parent $script:historyPath)
+        [System.IO.File]::WriteAllText($script:historyPath, 'not json')
+
+        { Get-TimeLogTagHistory -HistoryPath $script:historyPath } | Should -Throw
+        { Update-TimeLogTagHistory -HistoryPath $script:historyPath -Tags 'dev' } | Should -Throw
+        Get-Content -LiteralPath $script:historyPath -Raw | Should -Be 'not json'
+    }
+}
+
+Describe 'Select-TimeLogTag' {
+    BeforeEach {
+        $script:answers = [System.Collections.Generic.Queue[string]]::new()
+        $script:prompt = { param($Message) $script:answers.Dequeue() }
+        $script:history = @('dev', 'cli')
+    }
+
+    It '按编号选择历史标签' {
+        $script:answers.Enqueue('2')
+
+        Select-TimeLogTag -History $script:history -Prompt $script:prompt 6>$null | Should -Be 'cli'
+    }
+
+    It '直接输入文本作为新标签' {
+        $script:answers.Enqueue('review')
+
+        Select-TimeLogTag -History $script:history -Prompt $script:prompt 6>$null | Should -Be 'review'
+    }
+
+    It '直接回车表示不加标签' {
+        $script:answers.Enqueue('')
+
+        Select-TimeLogTag -History $script:history -Prompt $script:prompt 6>$null | Should -BeNullOrEmpty
+    }
+
+    It '可以显式选择不加标签' {
+        # 历史 2 项：1) dev 2) cli 3) 输入新标签 4) 不加标签
+        $script:answers.Enqueue('4')
+
+        Select-TimeLogTag -History $script:history -Prompt $script:prompt 6>$null | Should -BeNullOrEmpty
+    }
+
+    It '非法编号重新提示' {
+        $script:answers.Enqueue('99')
+        $script:answers.Enqueue('1')
+
+        Select-TimeLogTag -History $script:history -Prompt $script:prompt 6>$null | Should -Be 'dev'
+    }
+
+    It '选择“输入新标签”后提示输入标签文本' {
+        # 3 是“输入新标签”选项
+        $script:answers.Enqueue('3')
+        $script:answers.Enqueue('new-tag')
+
+        Select-TimeLogTag -History $script:history -Prompt $script:prompt 6>$null | Should -Be 'new-tag'
+    }
+}
+
+Describe 'Invoke-TimeLog' {
+    BeforeEach {
+        $script:historyPath = Join-Path $TestDrive ([guid]::NewGuid().ToString('N')) |
+            Join-Path -ChildPath 'io.github.natescarlet.scripts/Send-TimeLog-tags.json'
+        $script:request = $null
+        Mock Invoke-RestMethod {
+            $script:request = @{ Body = $Body }
+        }
+
+        $script:answers = [System.Collections.Generic.Queue[string]]::new()
+        $script:baseParams = @{
+            WebhookUrl  = 'https://example.test/hook'
+            Event       = '写代码'
+            Time        = [datetime]'2026-12-08 14:30:00'
+            HistoryPath = $script:historyPath
+            Prompt      = { param($Message) $script:answers.Dequeue() }
+        }
+    }
+
+    It '交互式且未传 -Tags 时按最近使用顺序菜单选择单个标签' {
+        Update-TimeLogTagHistory -HistoryPath $script:historyPath -Tags 'dev'
+        Update-TimeLogTagHistory -HistoryPath $script:historyPath -Tags 'cli'
+
+        # 历史顺序为 cli,dev，选 1 即最近的 cli
+        $script:answers.Enqueue('1')
+        Invoke-TimeLog @script:baseParams -Interactive 6>$null
+
+        $tags = @(($script:request.Body | ConvertFrom-Json).tags)
+        $tags | Should -HaveCount 1
+        $tags[0] | Should -Be 'cli'
+    }
+
+    It '菜单选择不加标签时发送空标签数组' {
+        $script:answers.Enqueue('')
+        Invoke-TimeLog @script:baseParams -Interactive 6>$null
+
+        @(($script:request.Body | ConvertFrom-Json).tags) | Should -HaveCount 0
+    }
+
+    It '-Tags 显式传入时不显示菜单' {
+        $params = $script:baseParams.Clone()
+        $params.Prompt = { throw '不应显示菜单' }
+
+        Invoke-TimeLog @params -Tags 'dev', 'cli' -Interactive
+
+        (($script:request.Body | ConvertFrom-Json).tags) -join ',' | Should -Be 'dev,cli'
+    }
+
+    It '-Tags 显式传入空数组时不显示菜单' {
+        $params = $script:baseParams.Clone()
+        $params.Prompt = { throw '不应显示菜单' }
+
+        Invoke-TimeLog @params -Tags @() -Interactive
+
+        @(($script:request.Body | ConvertFrom-Json).tags) | Should -HaveCount 0
+    }
+
+    It '-Tags 显式传入 $null 时不显示菜单' {
+        $params = $script:baseParams.Clone()
+        $params.Prompt = { throw '不应显示菜单' }
+
+        Invoke-TimeLog @params -Tags $null -Interactive
+
+        @(($script:request.Body | ConvertFrom-Json).tags) | Should -HaveCount 0
+    }
+
+    It '非交互式时不显示菜单' {
+        $params = $script:baseParams.Clone()
+        $params.Prompt = { throw '不应显示菜单' }
+
+        Invoke-TimeLog @params
+
+        @(($script:request.Body | ConvertFrom-Json).tags) | Should -HaveCount 0
+    }
+
+    It '发送成功后记录标签，再次使用的标签移到最前' {
+        Update-TimeLogTagHistory -HistoryPath $script:historyPath -Tags 'dev'
+        Update-TimeLogTagHistory -HistoryPath $script:historyPath -Tags 'cli'
+
+        Invoke-TimeLog @script:baseParams -Tags 'dev'
+
+        (Get-TimeLogTagHistory -HistoryPath $script:historyPath) -join ',' | Should -Be 'dev,cli'
+    }
+
+    It '同时传入多个标签时全部记录' {
+        Invoke-TimeLog @script:baseParams -Tags 'a', 'b'
+
+        (Get-TimeLogTagHistory -HistoryPath $script:historyPath) -join ',' | Should -Be 'a,b'
+    }
+
+    It '交互选择的新标签也会记录到历史' {
+        $script:answers.Enqueue('新标签')
+        Invoke-TimeLog @script:baseParams -Interactive 6>$null
+
+        (Get-TimeLogTagHistory -HistoryPath $script:historyPath) -join ',' | Should -Be '新标签'
+    }
+
+    It '发送失败时不改变历史' {
+        Update-TimeLogTagHistory -HistoryPath $script:historyPath -Tags 'dev'
+        Mock Invoke-RestMethod { throw '服务端错误' }
+
+        { Invoke-TimeLog @script:baseParams -Tags 'cli' } | Should -Throw '*服务端错误*'
+
+        (Get-TimeLogTagHistory -HistoryPath $script:historyPath) -join ',' | Should -Be 'dev'
+    }
+
+    It '发送成功但历史保存失败时明确说明历史失败' {
+        $null = New-Item -ItemType Directory -Path (Split-Path -Parent $script:historyPath)
+        [System.IO.File]::WriteAllText($script:historyPath, 'not json')
+
+        { Invoke-TimeLog @script:baseParams -Tags 'dev' } | Should -Throw '*标签历史保存失败*'
+
+        # 请求已经发出，不能被报成发送失败
+        $script:request | Should -Not -BeNullOrEmpty
+    }
+
+    It '-WhatIf 不发送也不更新历史' {
+        Invoke-TimeLog @script:baseParams -Tags 'dev' -WhatIf
+
+        Should -Invoke Invoke-RestMethod -Times 0 -Exactly
+        Get-TimeLogTagHistory -HistoryPath $script:historyPath | Should -BeNullOrEmpty
+    }
+}
