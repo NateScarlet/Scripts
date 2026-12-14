@@ -23,6 +23,17 @@ if ($proxySettings.ProxyEnable -eq 1) {
         )"
 } 
 
+# DSH 远程会话无法操作桌面弹窗：git 的 gpg 签名改为在当前终端询问口令
+if ($env:DSH_SESSION_ID) {
+    # gpg 默认通过 gpg-agent 调用图形 pinentry；loopback 模式让 gpg 直接在当前终端提示口令
+    # git 运行子进程时会把自己的 bin 目录排到 PATH 最前，包装脚本必须使用用户实际配置的 gpg
+    $env:GPG_LOOPBACK_PROGRAM = git config --global --get gpg.program
+    $gitConfigIndex = [int]$env:GIT_CONFIG_COUNT
+    Set-Item -Path "env:GIT_CONFIG_KEY_$gitConfigIndex" -Value 'gpg.program'
+    Set-Item -Path "env:GIT_CONFIG_VALUE_$gitConfigIndex" -Value (Join-Path $PSScriptRoot 'bin/gpg-loopback.cmd')
+    $env:GIT_CONFIG_COUNT = $gitConfigIndex + 1
+}
+
 if (-not $env:ANTIGRAVITY_AGENT) {
     try {
         Import-Module PSReadLine -ErrorAction Stop
