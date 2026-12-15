@@ -193,7 +193,7 @@ function Update-TimeLogTagHistory {
 
 # #region 标签选择
 
-# 交互式选择单个标签：返回选中的标签，选择“不加标签”时返回 $null。
+# 交互式选择单个标签：返回选中的标签，不加标签（直接回车）时返回 $null。
 #
 # 历史列表与提示函数都由调用方注入，测试时无需真实控制台输入。
 function Select-TimeLogTag {
@@ -210,10 +210,6 @@ function Select-TimeLogTag {
         for ($index = 0; $index -lt $History.Count; $index++) {
             Write-Host ("  {0}) {1}" -f ($index + 1), $History[$index])
         }
-        $newTagOption = $History.Count + 1
-        $noTagOption = $History.Count + 2
-        Write-Host ("  {0}) 输入新标签" -f $newTagOption)
-        Write-Host ("  {0}) 不加标签" -f $noTagOption)
         Write-Host '  直接回车不加标签；直接输入文本视为新标签。'
 
         $answer = & $Prompt '标签'
@@ -228,18 +224,6 @@ function Select-TimeLogTag {
         if ([int]::TryParse($answer, [ref]$choice)) {
             if ($choice -ge 1 -and $choice -le $History.Count) {
                 return $History[$choice - 1]
-            }
-            if ($choice -eq $noTagOption) {
-                return $null
-            }
-            if ($choice -eq $newTagOption) {
-                $newTag = & $Prompt '请输入新标签'
-                $newTag = if ($null -eq $newTag) { '' } else { "$newTag".Trim() }
-                if (-not [string]::IsNullOrEmpty($newTag)) {
-                    return $newTag
-                }
-                Write-Host '标签不能为空，请重新选择。' -ForegroundColor Yellow
-                continue
             }
             Write-Host '无效的编号，请重新选择。' -ForegroundColor Yellow
             continue

@@ -171,13 +171,6 @@ Describe 'Select-TimeLogTag' {
         Select-TimeLogTag -History $script:history -Prompt $script:prompt 6>$null | Should -BeNullOrEmpty
     }
 
-    It '可以显式选择不加标签' {
-        # 历史 2 项：1) dev 2) cli 3) 输入新标签 4) 不加标签
-        $script:answers.Enqueue('4')
-
-        Select-TimeLogTag -History $script:history -Prompt $script:prompt 6>$null | Should -BeNullOrEmpty
-    }
-
     It '非法编号重新提示' {
         $script:answers.Enqueue('99')
         $script:answers.Enqueue('1')
@@ -185,13 +178,6 @@ Describe 'Select-TimeLogTag' {
         Select-TimeLogTag -History $script:history -Prompt $script:prompt 6>$null | Should -Be 'dev'
     }
 
-    It '选择“输入新标签”后提示输入标签文本' {
-        # 3 是“输入新标签”选项
-        $script:answers.Enqueue('3')
-        $script:answers.Enqueue('new-tag')
-
-        Select-TimeLogTag -History $script:history -Prompt $script:prompt 6>$null | Should -Be 'new-tag'
-    }
 }
 
 Describe 'Invoke-TimeLog' {
