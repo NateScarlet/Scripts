@@ -11,6 +11,7 @@ const createCtx = (toolIds: readonly string[]) => {
       { id, name: id, description: "", input: { type: "object" } },
     ])
   );
+  const hooks = new Map<string, (event: Record<string, unknown>) => void>();
 
   const editor = {
     list: () => [...tools.values()],
@@ -31,10 +32,17 @@ const createCtx = (toolIds: readonly string[]) => {
         callback(editor);
       },
       list: async () => [...tools.values()],
+      hook: async (
+        name: string,
+        callback: (event: Record<string, unknown>) => void
+      ) => {
+        hooks.set(name, callback);
+        return { dispose: async () => {} };
+      },
     },
   } as unknown as Plugin.Context;
 
-  return { ctx, tools };
+  return { ctx, tools, hooks };
 };
 
 const withClient = async (
@@ -60,14 +68,24 @@ const callTool = async (
   await stub.execute();
 };
 
+const callHook = (
+  hooks: Map<string, (event: Record<string, unknown>) => void>,
+  event: Record<string, unknown>
+) => {
+  const hook = hooks.get("execute.before");
+  assert.ok(hook, "execute.before 钩子应已注册");
+  hook(event);
+};
+
 test("非 ACP 环境不修改工具", async () => {
   await withClient(undefined, async () => {
-    const { ctx, tools } = createCtx(["subagent", "webfetch", "websearch"]);
+    const { ctx, tools, hooks } = createCtx(["subagent", "webfetch", "websearch"]);
     await plugin.setup(ctx);
     for (const id of ["subagent", "webfetch", "websearch"]) {
       assert.equal(tools.has(id), true);
       assert.equal("execute" in tools.get(id)!, false);
     }
+    assert.equal(hooks.size, 0);
   });
 });
 
@@ -121,5 +139,51 @@ test("ACP 环境且外层未提供等价工具时，提示停下来询问用户"
         return true;
       });
     }
+  });
+});
+
+test("ACP 环境拒绝已知的后台工具", async () => {
+  await withClient("acp", async () => {
+    const { ctx, hooks } = createCtx([]);
+    await plugin.setup(ctx);
+
+    assert.throws(
+      () =>
+        callHook(hooks, {
+          tool: "shell",
+          input: { command: "dev server", background: true },
+        }),
+      /不允许后台执行/
+    );
+    assert.doesNotThrow(() =>
+      callHook(hooks, { tool: "shell", input: { command: "echo hi" } })
+    );
+
+    // 未知工具不拦截：外层 MCP 工具（如 pwsh）的后台任务由外层宿主管理
+    assert.doesNotThrow(() =>
+      callHook(hooks, {
+        tool: "dshteam_demo_pwsh",
+        input: { command: "echo hi", run_in_background: true },
+      })
+    );
+  });
+});
+
+test("ACP 环境拒绝已知的图像生成工具", async () => {
+  await withClient("acp", async () => {
+    const { ctx, hooks } = createCtx([]);
+    await plugin.setup(ctx);
+
+    for (const tool of ["experimental_image_generate", "generate_image"]) {
+      assert.throws(
+        () => callHook(hooks, { tool, input: { prompt: "x" } }),
+        /图像生成/
+      );
+    }
+
+    // 未列入已知名单的工具放行
+    assert.doesNotThrow(() =>
+      callHook(hooks, { tool: "dshteam_demo_image_generate", input: { prompt: "x" } })
+    );
   });
 });

@@ -9,7 +9,7 @@ const ACP_CLIENT = "acp";
 interface Guard {
   /** 内层原生工具名（不带命名空间）。 */
   inner: RegExp;
-  /** 外层宿主提供的等价工具名（通常带 MCP 命名空间前缀）。 */
+  /** 外层等价工具名的匹配模式，仅用于报错时列出可用工具。 */
   outer: RegExp;
   /** 报错文案中的类别名。 */
   label: string;
@@ -33,12 +33,9 @@ const GUARDS: readonly Guard[] = [
 const isAcp = (env: NodeJS.ProcessEnv = process.env): boolean =>
   env.OPENCODE_CLIENT === ACP_CLIENT;
 
-// 外层工具带命名空间前缀（如 dshteam_xxx_web_search），先排除内层工具名本身。
 // 外层工具可能在插件加载后（MCP 异步连接）才出现，因此只做纯匹配，由调用方决定时机。
-const findOuterTools = (
-  guard: Guard,
-  ids: readonly string[]
-): string[] =>
+// 先排除内层工具名本身。
+const findOuterTools = (guard: Guard, ids: readonly string[]): string[] =>
   ids.filter((id) => !guard.inner.test(id) && guard.outer.test(id));
 
 const buildDisabledMessage = (
@@ -47,7 +44,29 @@ const buildDisabledMessage = (
 ): string =>
   outerTools.length > 0
     ? `[acp-subagent-guard] ACP 环境中内层${guard.label}工具已禁用。请改用外层宿主提供的工具：${outerTools.join(", ")}。`
-    : `[acp-subagent-guard] ACP 环境中内层${guard.label}工具已禁用，且外层宿主未提供等价工具。请停止当前任务并询问用户如何处理。`;
+    : `[acp-subagent-guard] ACP 环境中内层${guard.label}工具已禁用，且未发现外层宿主的等价工具。请停止当前任务并询问用户如何处理。`;
+
+// #endregion
+
+// #region 禁止后台任务
+
+// 已知会在后台执行、并在完成后向会话投递唤醒消息的内层工具。
+// 只按确切的工具名拦截，不假设外层宿主工具的命名；后续发现遗漏再补充。
+const BACKGROUND_TOOLS: readonly { tool: string; field: string }[] = [
+  { tool: "shell", field: "background" },
+];
+
+// 天然后台执行的图像生成工具：调用返回后仍在后台跑，完成才通知会话。
+const IMAGE_TOOLS: ReadonlySet<string> = new Set([
+  "experimental_image_generate",
+  "generate_image",
+]);
+
+const buildBackgroundMessage = (tool: string, field: string): string =>
+  `[acp-subagent-guard] ACP 模式下不允许后台执行（${tool} 的 ${field}）：后台完成通知无法唤醒 ACP 外层会话。请改为前台执行；确需后台任务时改用外层宿主提供的工具。`;
+
+const buildImageMessage = (tool: string): string =>
+  `[acp-subagent-guard] ACP 模式下图像生成工具（${tool}）已禁用：它在后台完成后才通知会话，ACP 外层会话无法被唤醒。请改用外层宿主的图像工具；若外层未提供，请停下来询问用户。`;
 
 // #endregion
 
@@ -75,6 +94,23 @@ export default Plugin.define({
               throw new Error(buildDisabledMessage(guard, findOuterTools(guard, ids)));
             },
           });
+        }
+      }
+    });
+
+    // 后台任务的唤醒消息无法送达 ACP 外层，在调用前拒绝已知的后台工具。
+    await ctx.tool.hook("execute.before", (event) => {
+      if (IMAGE_TOOLS.has(event.tool)) {
+        throw new Error(buildImageMessage(event.tool));
+      }
+
+      const input = event.input;
+      if (!input || typeof input !== "object") return;
+
+      for (const { tool, field } of BACKGROUND_TOOLS) {
+        if (event.tool !== tool) continue;
+        if ((input as Record<string, unknown>)[field] === true) {
+          throw new Error(buildBackgroundMessage(tool, field));
         }
       }
     });
