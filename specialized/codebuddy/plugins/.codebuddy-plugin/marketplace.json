@@ -1,0 +1,12 @@
+{
+  "name": "local-tools",
+  "owner": { "name": "Local" },
+  "plugins": [
+    {
+      "name": "acp-subagent-guard",
+      "source": "./acp-subagent-guard",
+      "description": "ACP 环境下禁用内层子代理、网页、后台与图像生成工具",
+      "version": "1.0.1"
+    }
+  ]
+}

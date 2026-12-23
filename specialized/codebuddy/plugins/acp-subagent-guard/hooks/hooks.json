@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "^(Agent|WebFetch|WebSearch|Bash|PowerShell|ImageGen|experimental_image_generate|generate_image)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node -e \"const p=process.env.CODEBUDDY_PLUGIN_ROOT;require((p[0]==='/'?p[1].toUpperCase()+':'+p.slice(2):p)+'/scripts/guard.js').runCli()\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

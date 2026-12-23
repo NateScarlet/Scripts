@@ -1,0 +1,6 @@
+{
+  "name": "acp-subagent-guard",
+  "version": "1.0.1",
+  "description": "在 ACP 宿主环境下禁用内层子代理、网页、后台执行与图像生成工具，引导使用外层宿主工具",
+  "hooks": "./hooks/hooks.json"
+}
